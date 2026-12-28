@@ -22,6 +22,7 @@ ul{padding-left:20px}
 <input id="modal" type="number" value="1000" aria-label="Modal USD">
 <input id="risiko" type="number" value="1" step="0.5" aria-label="Risiko persen">
 <small>Kolom: API key, modal (USD), risiko per transaksi (%)</small>
+<label>Timeframe entry<select id="tf" style="width:100%;padding:10px;font:inherit"><option value="15">M15 (tren H1)</option><option value="30">M30 (tren H4)</option><option value="5">M5 (tren H1)</option></select></label>
 <button id="mulai">Mulai pantau</button>
 <button id="tes">Tes suara</button>
 <div id="harga">–</div>
@@ -39,6 +40,7 @@ let timer;
 try{$('key').value=localStorage.getItem('td')||''}catch(e){}
 
 let audio, terakhir;
+function waktu(){const n=+$('tf').value;return {n,step:n*60000,entry:n+'min',tren:n===30?'4h':'1h',T:n===30?14400000:3600000}}
 function bunyi(arah){
   if(!audio)return;
   audio.resume();
@@ -63,7 +65,7 @@ function siapkan(k,h){
   const c=k.map(x=>x.c), hc=h.map(x=>x.c);
   return {k,h,e20:ema(c,20),r:rsi(c),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
 }
-function nilai(d,i,j){
+function nilai(d,i,j,filter=true){
   const x=d.k[i], hl=d.h[j].c, h50=d.h50[j], h200=d.h200[j];
   const arah=hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
   const r=d.r[i];
@@ -71,20 +73,27 @@ function nilai(d,i,j){
   const konfirmasi=arah>0?x.c>d.e20[i]&&x.c>x.o:x.c<d.e20[i]&&x.c<x.o;
   const momentum=arah>0?r>=45&&r<=65:r>=35&&r<=55;
   const syarat=[
-    ['Tren H1 jelas'+(arah>0?' (naik)':arah<0?' (turun)':''),arah!==0],
-    ['Harga sempat pullback ke EMA20 M15',arah!==0&&pullback],
-    ['Candle M15 konfirmasi searah tren',arah!==0&&konfirmasi],
-    [`RSI M15 sehat (${r.toFixed(0)})`,arah!==0&&momentum]
+    ['Tren besar jelas'+(arah>0?' (naik)':arah<0?' (turun)':''),arah!==0],
+    ['Harga sempat pullback ke EMA20 entry',arah!==0&&pullback],
+    ['Candle entry konfirmasi searah tren',arah!==0&&konfirmasi],
+    [`RSI entry sehat (${r.toFixed(0)})`,arah!==0&&momentum]
   ];
+  if(filter){
+    // jam dinilai saat candle tutup, dalam UTC (07-20 UTC = 14.00-03.00 WIB)
+    const jam=new Date(x.t+waktu().step).getUTCHours();
+    syarat.push(['Sesi London / New York',jam>=7&&jam<20]);
+    syarat.push(['EMA50 tren masih miring searah',arah!==0&&j>=5&&arah*(h50-d.h50[j-5])>0]);
+  }
   return {arah,syarat,ok:syarat.every(s=>s[1])};
 }
 
 async function perbarui(){
   try{
-    const [m,h]=await Promise.all([ambil('15min'),ambil('1h')]);
+    const w=waktu();
+    const [m,h]=await Promise.all([ambil(w.entry),ambil(w.tren)]);
     const harga=m.at(-1).c;
     $('harga').textContent=harga.toFixed(2);
-    const basi=Date.now()-m.at(-1).t>35*60000;
+    const basi=Date.now()-m.at(-1).t>2*w.step+300000;
     const d=siapkan(m.slice(0,-1),h.slice(0,-1));
     const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1);
     const ok=!basi&&lolos, s=$('sinyal');
@@ -106,7 +115,8 @@ async function perbarui(){
   }
 }
 
-function backtest(m,h,spread){
+function backtest(m,h,spread,filter){
+  const w=waktu();
   const d=siapkan(m,h), R=[];let j=0,pos=null;
   for(let i=50;i<m.length-1;i++){
     const x=m[i];
@@ -120,10 +130,10 @@ function backtest(m,h,spread){
       }
       continue;
     }
-    while(j+1<h.length&&h[j+1].t+3600000<=x.t+900000)j++;
-    if(j<200||h[j].t+3600000>x.t+900000)continue;
-    const {arah,ok}=nilai(d,i,j), next=m[i+1];
-    if(ok&&next.t-x.t<=35*60000){
+    while(j+1<h.length&&h[j+1].t+w.T<=x.t+w.step)j++;
+    if(j<200||h[j].t+w.T>x.t+w.step)continue;
+    const {arah,ok}=nilai(d,i,j,filter), next=m[i+1];
+    if(ok&&next.t-x.t<=2*w.step+300000){
       const jarak=1.5*d.a[i], entry=next.o;
       pos={arah,entry,jarak,sl:entry-arah*jarak,tp:entry+arah*2*jarak};
     }
@@ -138,13 +148,22 @@ function ringkas(R){
 $('uji').onclick=async()=>{
   $('uji').disabled=true;$('hasil').textContent='Menghitung…';
   try{
-    const [m,h]=await Promise.all([ambil('15min',5000),ambil('1h',5000)]);
-    const s=ringkas(backtest(m.slice(0,-1),h.slice(0,-1),+$('spread').value));
-    const tgl=t=>new Date(t).toLocaleDateString('id-ID');
-    $('hasil').innerHTML=s.n?`Periode ${tgl(m[0].t)} – ${tgl(m.at(-1).t)}<br>Jumlah transaksi: ${s.n}<br>Win rate: ${s.winrate.toFixed(1)}%<br>Hasil bersih: ${s.total.toFixed(1)}R (≈ ${(s.total*$('risiko').value).toFixed(1)}% modal, tanpa compounding)<br>Profit factor: ${s.pf?.toFixed(2)??'–'}<br>Drawdown terbesar: ${s.dd.toFixed(1)}R${s.n<100?'<br><b>Sampel di bawah 100 transaksi, belum bisa disimpulkan.</b>':''}`:'Tidak ada transaksi pada periode ini.';
+    const w=waktu();
+    const [m,h]=await Promise.all([ambil(w.entry,5000),ambil(w.tren,5000)]);
+    const k=m.slice(0,-1), hk=h.slice(0,-1), sp=+$('spread').value;
+    const tengah=k[Math.floor(k.length/2)].t, tgl=t=>new Date(t).toLocaleDateString('id-ID');
+    const blok=(nama,filter)=>{
+      const semua=backtest(k,hk,sp,filter), x=ringkas(semua);
+      // dua paruh periode untuk cek konsistensi
+      const p1=ringkas(backtest(k.filter(c=>c.t<tengah),hk,sp,filter));
+      const p2=x.total-p1.total;
+      return `<b>${nama}</b><br>Transaksi: ${x.n}, win rate ${x.winrate.toFixed(1)}%<br>Hasil: ${x.total.toFixed(1)}R, profit factor ${x.pf?.toFixed(2)??'–'}<br>Drawdown: ${x.dd.toFixed(1)}R<br>Paruh 1: ${p1.total.toFixed(1)}R, paruh 2: ${p2.toFixed(1)}R<br><br>`;
+    };
+    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Tanpa filter',false)+blok('Dengan filter',true);
   }catch(e){$('hasil').textContent='Gagal: '+e.message+'. Tunggu 1 menit lalu coba lagi.'}
   $('uji').disabled=false;
 };
+$('tf').onchange=()=>{clearInterval(timer);terakhir=null;$('sinyal').textContent='Tekan Mulai pantau';$('level').innerHTML=$('cek').innerHTML=$('hasil').innerHTML=''};
 $('tes').onclick=()=>{siapkanSuara();bunyi(1)};
 $('mulai').onclick=()=>{
   siapkanSuara();
