@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sinyal XAUUSD</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f6;--fg:#14232b;--line:#c5cfd4;--gold:#8a6400;--buy:#08745a;--sell:#b3303f}
+@media(prefers-color-scheme:dark){:root{--bg:#101c24;--fg:#e6edf0;--line:#31434e;--gold:#e0b54a;--buy:#46c9a2;--sell:#ff7a86}}
+body{margin:0 auto;max-width:460px;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+input,button{font:inherit;padding:10px;width:100%;box-sizing:border-box;margin:4px 0;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit}
+button{border-color:var(--gold);color:var(--gold);font-weight:600}
+#harga{font-size:44px;font-weight:700;color:var(--gold)}
+#sinyal{font-size:30px;font-weight:700;border-block:1px solid var(--line);padding:10px 0}
+table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid var(--line)}td+td{text-align:right}
+ul{padding-left:20px}
+</style>
+</head>
+<body>
+<h1>Sinyal XAUUSD</h1>
+<input id="key" type="password" placeholder="API key Twelve Data" aria-label="API key">
+<input id="modal" type="number" value="1000" aria-label="Modal USD">
+<input id="risiko" type="number" value="1" step="0.5" aria-label="Risiko persen">
+<small>Kolom: API key, modal (USD), risiko per transaksi (%)</small>
+<button id="mulai">Mulai pantau</button>
+<button id="tes">Tes suara</button>
+<div id="harga">–</div>
+<div id="status">Belum berjalan.</div>
+<p id="sinyal">Menunggu data</p>
+<table id="level"></table>
+<ul id="cek"></ul>
+<h2>Backtest</h2>
+<label>Spread (USD)<input id="spread" type="number" value="0.3" step="0.1"></label>
+<button id="uji">Jalankan backtest</button>
+<p id="hasil" role="status"></p>
+<script>
+const $=id=>document.getElementById(id);
+let timer;
+try{$('key').value=localStorage.getItem('td')||''}catch(e){}
+
+let audio, terakhir;
+function bunyi(arah){
+  if(!audio)return;
+  audio.resume();
+  [0,1,2].forEach(i=>{const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.35;
+    o.frequency.value=arah>0?600+i*200:1000-i*200;g.gain.value=.3;o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.25)});
+  navigator.vibrate?.([200,100,200]);
+}
+function siapkanSuara(){try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){}}
+
+async function ambil(interval,n=500){
+  const u=`https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${interval}&outputsize=${n}&order=ASC&timezone=UTC&apikey=${encodeURIComponent($('key').value.trim())}`;
+  const j=await (await fetch(u)).json();
+  if(!j.values) throw new Error(j.message||'Data tidak tersedia');
+  return j.values.map(v=>({t:Date.parse(v.datetime.replace(' ','T')+'Z'),o:+v.open,h:+v.high,l:+v.low,c:+v.close}));
+}
+function ema(a,n){let e=a[0];return a.map(x=>e+=(x-e)*2/(n+1))}
+function rsi(c,n=14){let g=0,r=0;return c.map((x,i)=>{const d=i?x-c[i-1]:0;g+=(Math.max(d,0)-g)/n;r+=(Math.max(-d,0)-r)/n;return 100*g/(g+r||1)})}
+function atr(k,n=14){let a=k[0].h-k[0].l;return k.map((x,i)=>{const p=i?k[i-1].c:x.c;return a+=(Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p))-a)/n})}
+
+// Satu aturan untuk sinyal live dan backtest
+function siapkan(k,h){
+  const c=k.map(x=>x.c), hc=h.map(x=>x.c);
+  return {k,h,e20:ema(c,20),r:rsi(c),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
+}
+function nilai(d,i,j){
+  const x=d.k[i], hl=d.h[j].c, h50=d.h50[j], h200=d.h200[j];
+  const arah=hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
+  const r=d.r[i];
+  const pullback=d.k.slice(i-3,i+1).some((y,n)=>{const e=d.e20[i-3+n];return arah>0?y.l<=e:y.h>=e});
+  const konfirmasi=arah>0?x.c>d.e20[i]&&x.c>x.o:x.c<d.e20[i]&&x.c<x.o;
+  const momentum=arah>0?r>=45&&r<=65:r>=35&&r<=55;
+  const syarat=[
+    ['Tren H1 jelas'+(arah>0?' (naik)':arah<0?' (turun)':''),arah!==0],
+    ['Harga sempat pullback ke EMA20 M15',arah!==0&&pullback],
+    ['Candle M15 konfirmasi searah tren',arah!==0&&konfirmasi],
+    [`RSI M15 sehat (${r.toFixed(0)})`,arah!==0&&momentum]
+  ];
+  return {arah,syarat,ok:syarat.every(s=>s[1])};
+}
+
+async function perbarui(){
+  try{
+    const [m,h]=await Promise.all([ambil('15min'),ambil('1h')]);
+    const harga=m.at(-1).c;
+    $('harga').textContent=harga.toFixed(2);
+    const basi=Date.now()-m.at(-1).t>35*60000;
+    const d=siapkan(m.slice(0,-1),h.slice(0,-1));
+    const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1);
+    const ok=!basi&&lolos, s=$('sinyal');
+    $('cek').innerHTML=syarat.map(([n,v])=>`<li>${v?'✅':'❌'} ${n}</li>`).join('');
+    s.textContent=basi?'Pasar tutup / data tertunda':ok?(arah>0?'BUY':'SELL'):'TUNGGU, belum ada setup';
+    s.style.color=ok?`var(--${arah>0?'buy':'sell'})`:'';
+    $('level').innerHTML='';
+    if(ok){
+      const jarak=1.5*d.a[i], lot=$('modal').value*$('risiko').value/100/(jarak*100);
+      const baris=[['Entry',harga],['Stop loss',harga-arah*jarak],['Take profit (1:2)',harga+arah*2*jarak]].map(([n,v])=>[n,v.toFixed(2)]);
+      baris.push(['Lot maksimal',lot<0.01?'Di bawah 0.01, lewati':(Math.floor(lot*100)/100).toFixed(2)]);
+      $('level').innerHTML=baris.map(([n,v])=>`<tr><td>${n}</td><td>${v}</td></tr>`).join('');
+      if(terakhir!==d.k[i].t){terakhir=d.k[i].t;bunyi(arah)}
+    }
+    $('status').textContent='Diperbarui '+new Date().toLocaleTimeString('id-ID');
+  }catch(e){
+    $('status').textContent='Gagal: '+e.message+'. Cek API key dan internet.';
+    $('sinyal').textContent='Sinyal tidak tersedia';$('level').innerHTML='';$('cek').innerHTML='';
+  }
+}
+
+function backtest(m,h,spread){
+  const d=siapkan(m,h), R=[];let j=0,pos=null;
+  for(let i=50;i<m.length-1;i++){
+    const x=m[i];
+    if(pos){
+      const {arah,entry,sl,tp,jarak}=pos;
+      const kenaSL=arah>0?x.l<=sl:x.h>=sl, kenaTP=arah>0?x.h>=tp:x.l<=tp;
+      // jika SL dan TP kena di candle yang sama, dihitung rugi
+      if(kenaSL||kenaTP){
+        const keluar=kenaSL?(arah*(x.o-sl)<0?x.o:sl):tp;
+        R.push((arah*(keluar-entry)-spread)/jarak);pos=null;
+      }
+      continue;
+    }
+    while(j+1<h.length&&h[j+1].t+3600000<=x.t+900000)j++;
+    if(j<200||h[j].t+3600000>x.t+900000)continue;
+    const {arah,ok}=nilai(d,i,j), next=m[i+1];
+    if(ok&&next.t-x.t<=35*60000){
+      const jarak=1.5*d.a[i], entry=next.o;
+      pos={arah,entry,jarak,sl:entry-arah*jarak,tp:entry+arah*2*jarak};
+    }
+  }
+  return R;
+}
+function ringkas(R){
+  let total=0,puncak=0,dd=0,untung=0,rugi=0,menang=0;
+  for(const v of R){total+=v;puncak=Math.max(puncak,total);dd=Math.max(dd,puncak-total);if(v>0){untung+=v;menang++}else rugi-=v}
+  return {n:R.length,winrate:R.length?100*menang/R.length:0,total,dd,pf:rugi?untung/rugi:null};
+}
+$('uji').onclick=async()=>{
+  $('uji').disabled=true;$('hasil').textContent='Menghitung…';
+  try{
+    const [m,h]=await Promise.all([ambil('15min',5000),ambil('1h',5000)]);
+    const s=ringkas(backtest(m.slice(0,-1),h.slice(0,-1),+$('spread').value));
+    const tgl=t=>new Date(t).toLocaleDateString('id-ID');
+    $('hasil').innerHTML=s.n?`Periode ${tgl(m[0].t)} – ${tgl(m.at(-1).t)}<br>Jumlah transaksi: ${s.n}<br>Win rate: ${s.winrate.toFixed(1)}%<br>Hasil bersih: ${s.total.toFixed(1)}R (≈ ${(s.total*$('risiko').value).toFixed(1)}% modal, tanpa compounding)<br>Profit factor: ${s.pf?.toFixed(2)??'–'}<br>Drawdown terbesar: ${s.dd.toFixed(1)}R${s.n<100?'<br><b>Sampel di bawah 100 transaksi, belum bisa disimpulkan.</b>':''}`:'Tidak ada transaksi pada periode ini.';
+  }catch(e){$('hasil').textContent='Gagal: '+e.message+'. Tunggu 1 menit lalu coba lagi.'}
+  $('uji').disabled=false;
+};
+$('tes').onclick=()=>{siapkanSuara();bunyi(1)};
+$('mulai').onclick=()=>{
+  siapkanSuara();
+  try{localStorage.setItem('td',$('key').value.trim())}catch(e){}
+  clearInterval(timer);perbarui();timer=setInterval(perbarui,180000);
+};
+</script>
+</body>
+</html>
