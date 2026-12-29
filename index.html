@@ -23,10 +23,12 @@ ul{padding-left:20px}
 <input id="risiko" type="number" value="1" step="0.5" aria-label="Risiko persen">
 <small>Kolom: API key, modal (USD), risiko per transaksi (%)</small>
 <label>Timeframe entry<select id="tf" style="width:100%;padding:10px;font:inherit"><option value="15">M15 (tren H1)</option><option value="30">M30 (tren H4)</option><option value="5">M5 (tren H1)</option></select></label>
+<label>Mode sinyal<select id="mode" style="width:100%;padding:10px;font:inherit"><option value="cepat">Cepat (sinyal lebih sering, 24 jam)</option><option value="ketat">Ketat (lebih selektif)</option></select></label>
 <button id="mulai">Mulai pantau</button>
 <button id="tes">Tes suara</button>
 <div id="harga">–</div>
 <div id="status">Belum berjalan.</div>
+<div id="hitung"></div>
 <p id="sinyal">Menunggu data</p>
 <table id="level"></table>
 <ul id="cek"></ul>
@@ -36,7 +38,7 @@ ul{padding-left:20px}
 <p id="hasil" role="status"></p>
 <script>
 const $=id=>document.getElementById(id);
-let timer;
+let timer, putaran=0;
 try{$('key').value=localStorage.getItem('td')||''}catch(e){}
 
 let audio, terakhir;
@@ -65,20 +67,20 @@ function siapkan(k,h){
   const c=k.map(x=>x.c), hc=h.map(x=>x.c);
   return {k,h,e20:ema(c,20),r:rsi(c),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
 }
-function nilai(d,i,j,filter=true){
+function nilai(d,i,j,ketat=true){
   const x=d.k[i], hl=d.h[j].c, h50=d.h50[j], h200=d.h200[j];
   const arah=hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
   const r=d.r[i];
-  const pullback=d.k.slice(i-3,i+1).some((y,n)=>{const e=d.e20[i-3+n];return arah>0?y.l<=e:y.h>=e});
+  const pullback=d.k.slice(i-(ketat?3:6),i+1).some((y,n)=>{const e=d.e20[i-(ketat?3:6)+n];return arah>0?y.l<=e:y.h>=e});
   const konfirmasi=arah>0?x.c>d.e20[i]&&x.c>x.o:x.c<d.e20[i]&&x.c<x.o;
-  const momentum=arah>0?r>=45&&r<=65:r>=35&&r<=55;
+  const momentum=arah>0?r>=(ketat?45:40)&&r<=(ketat?65:70):r>=(ketat?35:30)&&r<=(ketat?55:60);
   const syarat=[
     ['Tren besar jelas'+(arah>0?' (naik)':arah<0?' (turun)':''),arah!==0],
     ['Harga sempat pullback ke EMA20 entry',arah!==0&&pullback],
     ['Candle entry konfirmasi searah tren',arah!==0&&konfirmasi],
     [`RSI entry sehat (${r.toFixed(0)})`,arah!==0&&momentum]
   ];
-  if(filter){
+  if(ketat){
     // jam dinilai saat candle tutup, dalam UTC (07-20 UTC = 14.00-03.00 WIB)
     const jam=new Date(x.t+waktu().step).getUTCHours();
     syarat.push(['Sesi London / New York',jam>=7&&jam<20]);
@@ -87,18 +89,25 @@ function nilai(d,i,j,filter=true){
   return {arah,syarat,ok:syarat.every(s=>s[1])};
 }
 
-async function perbarui(){
+async function perbarui(id=putaran,ulang=false){
+  let belum=false;
   try{
     const w=waktu();
     const [m,h]=await Promise.all([ambil(w.entry),ambil(w.tren)]);
     const harga=m.at(-1).c;
     $('harga').textContent=harga.toFixed(2);
     const basi=Date.now()-m.at(-1).t>2*w.step+300000;
-    const d=siapkan(m.slice(0,-1),h.slice(0,-1));
-    const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1);
+    // hanya candle yang sudah tutup
+    const now=Date.now(), k=m.filter(x=>x.t+w.step<=now);
+    belum=!basi&&k.at(-1).t<Math.floor(now/w.step)*w.step-w.step;
+    if(id!==putaran)return;
+    const d=siapkan(k,h.filter(x=>x.t+w.T<=now));
+    const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1,$('mode').value==='ketat');
     const ok=!basi&&lolos, s=$('sinyal');
     $('cek').innerHTML=syarat.map(([n,v])=>`<li>${v?'✅':'❌'} ${n}</li>`).join('');
     s.textContent=basi?'Pasar tutup / data tertunda':ok?(arah>0?'BUY':'SELL'):'TUNGGU, belum ada setup';
+    const kurang=syarat.filter(x=>!x[1]);
+    if(!basi&&!ok&&arah&&kurang.length===1)s.textContent=`SIAP-SIAP ${arah>0?'BUY':'SELL'}, menunggu: ${kurang[0][0]}`;
     s.style.color=ok?`var(--${arah>0?'buy':'sell'})`:'';
     $('level').innerHTML='';
     if(ok){
@@ -113,7 +122,18 @@ async function perbarui(){
     $('status').textContent='Gagal: '+e.message+'. Cek API key dan internet.';
     $('sinyal').textContent='Sinyal tidak tersedia';$('level').innerHTML='';$('cek').innerHTML='';
   }
+  // cek lagi tiap tutup candle 5 menit (+10 detik); ulang sekali bila data telat
+  if(id===putaran){
+    const jeda=belum&&!ulang?20000:300000-Date.now()%300000+10000;
+    clearTimeout(timer);timer=setTimeout(()=>perbarui(id,belum&&!ulang),jeda);
+  }
 }
+setInterval(()=>{
+  if(!timer){$('hitung').textContent='';return}
+  const step=waktu().step, sisa=Math.ceil((step-Date.now()%step)/1000);
+  $('hitung').textContent=`Candle tutup dalam ${Math.floor(sisa/60)}:${String(sisa%60).padStart(2,'0')}`;
+},1000);
+function berhenti(){putaran++;clearTimeout(timer);timer=null}
 
 function backtest(m,h,spread,filter){
   const w=waktu();
@@ -152,23 +172,24 @@ $('uji').onclick=async()=>{
     const [m,h]=await Promise.all([ambil(w.entry,5000),ambil(w.tren,5000)]);
     const k=m.slice(0,-1), hk=h.slice(0,-1), sp=+$('spread').value;
     const tengah=k[Math.floor(k.length/2)].t, tgl=t=>new Date(t).toLocaleDateString('id-ID');
+    const hari=(k.at(-1).t-k[0].t)/86400000;
     const blok=(nama,filter)=>{
       const semua=backtest(k,hk,sp,filter), x=ringkas(semua);
       // dua paruh periode untuk cek konsistensi
       const p1=ringkas(backtest(k.filter(c=>c.t<tengah),hk,sp,filter));
       const p2=x.total-p1.total;
-      return `<b>${nama}</b><br>Transaksi: ${x.n}, win rate ${x.winrate.toFixed(1)}%<br>Hasil: ${x.total.toFixed(1)}R, profit factor ${x.pf?.toFixed(2)??'–'}<br>Drawdown: ${x.dd.toFixed(1)}R<br>Paruh 1: ${p1.total.toFixed(1)}R, paruh 2: ${p2.toFixed(1)}R<br><br>`;
+      return `<b>${nama}</b><br>Transaksi: ${x.n} (±${(x.n/hari).toFixed(1)}/hari), win rate ${x.winrate.toFixed(1)}%<br>Hasil: ${x.total.toFixed(1)}R, profit factor ${x.pf?.toFixed(2)??'–'}<br>Drawdown: ${x.dd.toFixed(1)}R<br>Paruh 1: ${p1.total.toFixed(1)}R, paruh 2: ${p2.toFixed(1)}R<br><br>`;
     };
-    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Tanpa filter',false)+blok('Dengan filter',true);
+    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Mode Cepat',false)+blok('Mode Ketat',true);
   }catch(e){$('hasil').textContent='Gagal: '+e.message+'. Tunggu 1 menit lalu coba lagi.'}
   $('uji').disabled=false;
 };
-$('tf').onchange=()=>{clearInterval(timer);terakhir=null;$('sinyal').textContent='Tekan Mulai pantau';$('level').innerHTML=$('cek').innerHTML=$('hasil').innerHTML=''};
+$('mode').onchange=$('tf').onchange=()=>{berhenti();terakhir=null;$('sinyal').textContent='Tekan Mulai pantau';$('level').innerHTML=$('cek').innerHTML=$('hasil').innerHTML=''};
 $('tes').onclick=()=>{siapkanSuara();bunyi(1)};
 $('mulai').onclick=()=>{
   siapkanSuara();
   try{localStorage.setItem('td',$('key').value.trim())}catch(e){}
-  clearInterval(timer);perbarui();timer=setInterval(perbarui,180000);
+  berhenti();timer=1;perbarui();
 };
 </script>
 </body>
