@@ -23,7 +23,11 @@ ul{padding-left:20px}
 <input id="risiko" type="number" value="1" step="0.5" aria-label="Risiko persen">
 <small>Kolom: API key, modal (USD), risiko per transaksi (%)</small>
 <label>Timeframe entry<select id="tf" style="width:100%;padding:10px;font:inherit"><option value="15">M15 (tren H1)</option><option value="30">M30 (tren H4)</option><option value="5">M5 (tren H1)</option></select></label>
-<label>Mode sinyal<select id="mode" style="width:100%;padding:10px;font:inherit"><option value="cepat">Cepat (sinyal lebih sering, 24 jam)</option><option value="ketat">Ketat (lebih selektif)</option></select></label>
+<label>Mode sinyal<select id="mode" style="width:100%;padding:10px;font:inherit"><option value="cepat">Cepat (sinyal lebih sering, 24 jam)</option><option value="ketat">Ketat (lebih selektif)</option><option value="skor">Skor 4/5 (seperti EA)</option></select></label>
+<input id="tgtoken" type="password" placeholder="Token bot Telegram" aria-label="Token bot Telegram">
+<input id="tgchat" inputmode="numeric" placeholder="Chat ID Telegram" aria-label="Chat ID Telegram">
+<button id="testg">Tes Telegram</button>
+<div id="tgstatus" role="status"></div>
 <button id="mulai">Mulai pantau</button>
 <button id="tes">Tes suara</button>
 <div id="harga">–</div>
@@ -41,6 +45,17 @@ const $=id=>document.getElementById(id);
 let timer, putaran=0;
 try{$('key').value=localStorage.getItem('td')||''}catch(e){}
 
+try{$('tgtoken').value=localStorage.getItem('tgtoken')||'';$('tgchat').value=localStorage.getItem('tgchat')||''}catch(e){}
+async function telegram(text){
+  const token=$('tgtoken').value.trim(), chat=$('tgchat').value.trim();
+  if(!token||!chat){$('tgstatus').textContent='Telegram belum diisi.';return}
+  try{localStorage.setItem('tgtoken',token);localStorage.setItem('tgchat',chat)}catch(e){}
+  try{
+    const j=await (await fetch(`https://api.telegram.org/bot${token}/sendMessage`,{method:'POST',body:new URLSearchParams({chat_id:chat,text})})).json();
+    $('tgstatus').textContent=j.ok?'Terkirim ke Telegram '+new Date().toLocaleTimeString('id-ID'):'Telegram gagal: '+j.description;
+  }catch(e){$('tgstatus').textContent='Telegram gagal: cek internet.'}
+}
+$('testg').onclick=()=>telegram('Tes berhasil: Sinyal XAUUSD terhubung.');
 let audio, terakhir;
 function waktu(){const n=+$('tf').value;return {n,step:n*60000,entry:n+'min',tren:n===30?'4h':'1h',T:n===30?14400000:3600000}}
 function bunyi(arah){
@@ -63,11 +78,17 @@ function rsi(c,n=14){let g=0,r=0;return c.map((x,i)=>{const d=i?x-c[i-1]:0;g+=(M
 function atr(k,n=14){let a=k[0].h-k[0].l;return k.map((x,i)=>{const p=i?k[i-1].c:x.c;return a+=(Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p))-a)/n})}
 
 // Satu aturan untuk sinyal live dan backtest
+function macdHist(c){const a=ema(c,12),b=ema(c,26),m=a.map((x,i)=>x-b[i]),s=ema(m,9);return m.map((x,i)=>x-s[i])}
+function dmi(k,n=14){let tr=0,p=0,m=0,adx=0;return k.map((x,i)=>{const q=k[i-1]||x,up=x.h-q.h,dn=q.l-x.l;
+  tr+=(Math.max(x.h-x.l,Math.abs(x.h-q.c),Math.abs(x.l-q.c))-tr)/n;
+  p+=((up>dn&&up>0?up:0)-p)/n;m+=((dn>up&&dn>0?dn:0)-m)/n;
+  const pdi=100*p/(tr||1),mdi=100*m/(tr||1);adx+=(100*Math.abs(pdi-mdi)/(pdi+mdi||1)-adx)/n;return {adx,pdi,mdi}})}
 function siapkan(k,h){
   const c=k.map(x=>x.c), hc=h.map(x=>x.c);
-  return {k,h,e20:ema(c,20),r:rsi(c),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
+  return {k,h,e20:ema(c,20),r:rsi(c),mh:macdHist(c),dm:dmi(k),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
 }
-function nilai(d,i,j,ketat=true){
+function nilai(d,i,j,mode='ketat'){
+  const ketat=mode==='ketat';
   const x=d.k[i], hl=d.h[j].c, h50=d.h50[j], h200=d.h200[j];
   const arah=hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
   const r=d.r[i];
@@ -86,6 +107,13 @@ function nilai(d,i,j,ketat=true){
     syarat.push(['Sesi London / New York',jam>=7&&jam<20]);
     syarat.push(['EMA50 tren masih miring searah',arah!==0&&j>=5&&arah*(h50-d.h50[j-5])>0]);
   }
+  if(mode==='skor'){
+    const g=d.dm[i];
+    syarat.push(['Momentum MACD searah',arah!==0&&arah*(d.mh[i]-d.mh[i-1])>0]);
+    syarat.push([`ADX kuat (${g.adx.toFixed(0)})`,arah!==0&&g.adx>=20&&arah*(g.pdi-g.mdi)>0]);
+    // tren wajib, minimal 4 dari 5 konfirmasi lainnya
+    return {arah,syarat,ok:arah!==0&&syarat.slice(1).filter(s=>s[1]).length>=4};
+  }
   return {arah,syarat,ok:syarat.every(s=>s[1])};
 }
 
@@ -102,12 +130,12 @@ async function perbarui(id=putaran,ulang=false){
     belum=!basi&&k.at(-1).t<Math.floor(now/w.step)*w.step-w.step;
     if(id!==putaran)return;
     const d=siapkan(k,h.filter(x=>x.t+w.T<=now));
-    const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1,$('mode').value==='ketat');
+    const i=d.k.length-1, {arah,syarat,ok:lolos}=nilai(d,i,d.h.length-1,$('mode').value);
     const ok=!basi&&lolos, s=$('sinyal');
     $('cek').innerHTML=syarat.map(([n,v])=>`<li>${v?'✅':'❌'} ${n}</li>`).join('');
     s.textContent=basi?'Pasar tutup / data tertunda':ok?(arah>0?'BUY':'SELL'):'TUNGGU, belum ada setup';
     const kurang=syarat.filter(x=>!x[1]);
-    if(!basi&&!ok&&arah&&kurang.length===1)s.textContent=`SIAP-SIAP ${arah>0?'BUY':'SELL'}, menunggu: ${kurang[0][0]}`;
+    if($('mode').value!=='skor'&&!basi&&!ok&&arah&&kurang.length===1)s.textContent=`SIAP-SIAP ${arah>0?'BUY':'SELL'}, menunggu: ${kurang[0][0]}`;
     s.style.color=ok?`var(--${arah>0?'buy':'sell'})`:'';
     $('level').innerHTML='';
     if(ok){
@@ -115,7 +143,8 @@ async function perbarui(id=putaran,ulang=false){
       const baris=[['Entry',harga],['Stop loss',harga-arah*jarak],['Take profit (1:2)',harga+arah*2*jarak]].map(([n,v])=>[n,v.toFixed(2)]);
       baris.push(['Lot maksimal',lot<0.01?'Di bawah 0.01, lewati':(Math.floor(lot*100)/100).toFixed(2)]);
       $('level').innerHTML=baris.map(([n,v])=>`<tr><td>${n}</td><td>${v}</td></tr>`).join('');
-      if(terakhir!==d.k[i].t){terakhir=d.k[i].t;bunyi(arah)}
+      if(terakhir!==d.k[i].t){terakhir=d.k[i].t;bunyi(arah);
+        telegram(`${arah>0?'BUY':'SELL'} XAUUSD M${w.n}\n`+baris.map(([n,v])=>`${n}: ${v}`).join('\n'))}
     }
     $('status').textContent='Diperbarui '+new Date().toLocaleTimeString('id-ID');
   }catch(e){
@@ -135,7 +164,7 @@ setInterval(()=>{
 },1000);
 function berhenti(){putaran++;clearTimeout(timer);timer=null}
 
-function backtest(m,h,spread,filter){
+function backtest(m,h,spread,mode){
   const w=waktu();
   const d=siapkan(m,h), R=[];let j=0,pos=null;
   for(let i=50;i<m.length-1;i++){
@@ -152,7 +181,7 @@ function backtest(m,h,spread,filter){
     }
     while(j+1<h.length&&h[j+1].t+w.T<=x.t+w.step)j++;
     if(j<200||h[j].t+w.T>x.t+w.step)continue;
-    const {arah,ok}=nilai(d,i,j,filter), next=m[i+1];
+    const {arah,ok}=nilai(d,i,j,mode), next=m[i+1];
     if(ok&&next.t-x.t<=2*w.step+300000){
       const jarak=1.5*d.a[i], entry=next.o;
       pos={arah,entry,jarak,sl:entry-arah*jarak,tp:entry+arah*2*jarak};
@@ -173,14 +202,14 @@ $('uji').onclick=async()=>{
     const k=m.slice(0,-1), hk=h.slice(0,-1), sp=+$('spread').value;
     const tengah=k[Math.floor(k.length/2)].t, tgl=t=>new Date(t).toLocaleDateString('id-ID');
     const hari=(k.at(-1).t-k[0].t)/86400000;
-    const blok=(nama,filter)=>{
-      const semua=backtest(k,hk,sp,filter), x=ringkas(semua);
+    const blok=(nama,mode)=>{
+      const semua=backtest(k,hk,sp,mode), x=ringkas(semua);
       // dua paruh periode untuk cek konsistensi
-      const p1=ringkas(backtest(k.filter(c=>c.t<tengah),hk,sp,filter));
+      const p1=ringkas(backtest(k.filter(c=>c.t<tengah),hk,sp,mode));
       const p2=x.total-p1.total;
       return `<b>${nama}</b><br>Transaksi: ${x.n} (±${(x.n/hari).toFixed(1)}/hari), win rate ${x.winrate.toFixed(1)}%<br>Hasil: ${x.total.toFixed(1)}R, profit factor ${x.pf?.toFixed(2)??'–'}<br>Drawdown: ${x.dd.toFixed(1)}R<br>Paruh 1: ${p1.total.toFixed(1)}R, paruh 2: ${p2.toFixed(1)}R<br><br>`;
     };
-    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Mode Cepat',false)+blok('Mode Ketat',true);
+    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Mode Cepat','cepat')+blok('Mode Ketat','ketat')+blok('Mode Skor 4/5','skor');
   }catch(e){$('hasil').textContent='Gagal: '+e.message+'. Tunggu 1 menit lalu coba lagi.'}
   $('uji').disabled=false;
 };
