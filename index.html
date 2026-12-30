@@ -23,7 +23,7 @@ ul{padding-left:20px}
 <input id="risiko" type="number" value="1" step="0.5" aria-label="Risiko persen">
 <small>Kolom: API key, modal (USD), risiko per transaksi (%)</small>
 <label>Timeframe entry<select id="tf" style="width:100%;padding:10px;font:inherit"><option value="15">M15 (tren H1)</option><option value="30">M30 (tren H4)</option><option value="5">M5 (tren H1)</option></select></label>
-<label>Mode sinyal<select id="mode" style="width:100%;padding:10px;font:inherit"><option value="cepat">Cepat (sinyal lebih sering, 24 jam)</option><option value="ketat">Ketat (lebih selektif)</option><option value="skor">Skor 4/5 (seperti EA)</option></select></label>
+<label>Mode sinyal<select id="mode" style="width:100%;padding:10px;font:inherit"><option value="cepat">Cepat (sinyal lebih sering, 24 jam)</option><option value="ketat">Ketat (lebih selektif)</option><option value="skor">Skor 4/5 (seperti EA)</option><option value="ema">EMA 7/17 (percobaan)</option></select></label>
 <input id="tgtoken" type="password" placeholder="Token bot Telegram" aria-label="Token bot Telegram">
 <input id="tgchat" inputmode="numeric" placeholder="Chat ID Telegram" aria-label="Chat ID Telegram">
 <button id="testg">Tes Telegram</button>
@@ -85,12 +85,12 @@ function dmi(k,n=14){let tr=0,p=0,m=0,adx=0;return k.map((x,i)=>{const q=k[i-1]|
   const pdi=100*p/(tr||1),mdi=100*m/(tr||1);adx+=(100*Math.abs(pdi-mdi)/(pdi+mdi||1)-adx)/n;return {adx,pdi,mdi}})}
 function siapkan(k,h){
   const c=k.map(x=>x.c), hc=h.map(x=>x.c);
-  return {k,h,e20:ema(c,20),r:rsi(c),mh:macdHist(c),dm:dmi(k),a:atr(k),h50:ema(hc,50),h200:ema(hc,200)};
+  return {k,h,e20:ema(c,20),r:rsi(c),mh:macdHist(c),dm:dmi(k),a:atr(k),h50:ema(hc,50),h200:ema(hc,200),h7:ema(hc,7),h17:ema(hc,17)};
 }
 function nilai(d,i,j,mode='ketat'){
-  const ketat=mode==='ketat';
+  const ketat=mode==='ketat'||mode==='ema';
   const x=d.k[i], hl=d.h[j].c, h50=d.h50[j], h200=d.h200[j];
-  const arah=hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
+  const arah=mode==='ema'?Math.sign(d.h7[j]-d.h17[j]):hl>h50&&h50>h200?1:hl<h50&&h50<h200?-1:0;
   const r=d.r[i];
   const pullback=d.k.slice(i-(ketat?3:6),i+1).some((y,n)=>{const e=d.e20[i-(ketat?3:6)+n];return arah>0?y.l<=e:y.h>=e});
   const konfirmasi=arah>0?x.c>d.e20[i]&&x.c>x.o:x.c<d.e20[i]&&x.c<x.o;
@@ -105,7 +105,7 @@ function nilai(d,i,j,mode='ketat'){
     // jam dinilai saat candle tutup, dalam UTC (07-20 UTC = 14.00-03.00 WIB)
     const jam=new Date(x.t+waktu().step).getUTCHours();
     syarat.push(['Sesi London / New York',jam>=7&&jam<20]);
-    syarat.push(['EMA50 tren masih miring searah',arah!==0&&j>=5&&arah*(h50-d.h50[j-5])>0]);
+    if(mode==='ketat')syarat.push(['EMA50 tren masih miring searah',arah!==0&&j>=5&&arah*(h50-d.h50[j-5])>0]);
   }
   if(mode==='skor'){
     const g=d.dm[i];
@@ -209,7 +209,7 @@ $('uji').onclick=async()=>{
       const p2=x.total-p1.total;
       return `<b>${nama}</b><br>Transaksi: ${x.n} (±${(x.n/hari).toFixed(1)}/hari), win rate ${x.winrate.toFixed(1)}%<br>Hasil: ${x.total.toFixed(1)}R, profit factor ${x.pf?.toFixed(2)??'–'}<br>Drawdown: ${x.dd.toFixed(1)}R<br>Paruh 1: ${p1.total.toFixed(1)}R, paruh 2: ${p2.toFixed(1)}R<br><br>`;
     };
-    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Mode Cepat','cepat')+blok('Mode Ketat','ketat')+blok('Mode Skor 4/5','skor');
+    $('hasil').innerHTML=`M${w.n}, ${tgl(k[0].t)} – ${tgl(k.at(-1).t)}<br><br>`+blok('Mode Cepat','cepat')+blok('Mode Ketat','ketat')+blok('Mode Skor 4/5','skor')+blok('Mode EMA 7/17','ema');
   }catch(e){$('hasil').textContent='Gagal: '+e.message+'. Tunggu 1 menit lalu coba lagi.'}
   $('uji').disabled=false;
 };
